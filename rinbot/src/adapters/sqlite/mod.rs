@@ -1294,7 +1294,13 @@ impl SqliteStore {
             }
             transaction.execute(
                 "INSERT INTO migration_imports(source_inventory_json,source_message_rows,source_outbox_rows,source_run_rows,imported_at) VALUES (?1,?2,?3,?4,?5)",
-                params![source_inventory_json,summary.messages,summary.outbox,summary.runs,now_ms()?],
+                params![
+                    source_inventory_json,
+                    summary.messages.min(i64::MAX as u64) as i64,
+                    summary.outbox.min(i64::MAX as u64) as i64,
+                    summary.runs.min(i64::MAX as u64) as i64,
+                    now_ms()?,
+                ],
             )?;
             Ok(summary)
         })();
@@ -1824,7 +1830,7 @@ impl SqliteStore {
         Ok(connection.query_row(
             "SELECT COUNT(*) FROM durable_tasks WHERE task_type='sticker.auto_collect'",
             [],
-            |row| row.get::<_, u64>(0),
+            |row| Ok(u64::try_from(row.get::<_, i64>(0)?.max(0)).unwrap_or(u64::MAX)),
         )?)
     }
 

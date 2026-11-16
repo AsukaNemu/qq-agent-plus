@@ -1064,8 +1064,13 @@ impl RelationshipStore {
                 source,imported_states,imported_events,imported_flags,imported_cursors,imported_evaluations,imported_at
              ) VALUES (?1,?2,?3,?4,?5,?6,?7)",
             params![
-                source_id, imported.states, imported.events, imported.flags,
-                imported.cursors, imported.evaluations, now
+                source_id,
+                imported.states.min(i64::MAX as u64) as i64,
+                imported.events.min(i64::MAX as u64) as i64,
+                imported.flags.min(i64::MAX as u64) as i64,
+                imported.cursors.min(i64::MAX as u64) as i64,
+                imported.evaluations.min(i64::MAX as u64) as i64,
+                now
             ],
         )?;
         transaction.commit()?;
@@ -1077,27 +1082,27 @@ impl RelationshipStore {
             states: self.connection.query_row(
                 "SELECT COUNT(*) FROM relationship_states",
                 [],
-                |row| row.get(0),
+                |row| Ok(u64::try_from(row.get::<_, i64>(0)?.max(0)).unwrap_or(u64::MAX)),
             )?,
             events: self.connection.query_row(
                 "SELECT COUNT(*) FROM relationship_events",
                 [],
-                |row| row.get(0),
+                |row| Ok(u64::try_from(row.get::<_, i64>(0)?.max(0)).unwrap_or(u64::MAX)),
             )?,
             flags: self.connection.query_row(
                 "SELECT COUNT(*) FROM relationship_flags",
                 [],
-                |row| row.get(0),
+                |row| Ok(u64::try_from(row.get::<_, i64>(0)?.max(0)).unwrap_or(u64::MAX)),
             )?,
             cursors: self.connection.query_row(
                 "SELECT COUNT(*) FROM relationship_cursors",
                 [],
-                |row| row.get(0),
+                |row| Ok(u64::try_from(row.get::<_, i64>(0)?.max(0)).unwrap_or(u64::MAX)),
             )?,
             evaluations: self.connection.query_row(
                 "SELECT COUNT(*) FROM relationship_evaluations",
                 [],
-                |row| row.get(0),
+                |row| Ok(u64::try_from(row.get::<_, i64>(0)?.max(0)).unwrap_or(u64::MAX)),
             )?,
             already_imported: false,
         })
@@ -1198,7 +1203,7 @@ impl RelationshipStore {
             .query_row(
                 "SELECT COUNT(*) FROM relationship_evaluations WHERE uin=?1",
                 [uin],
-                |row| row.get(0),
+                |row| Ok(u64::try_from(row.get::<_, i64>(0)?.max(0)).unwrap_or(u64::MAX)),
             )
             .map_err(RelationshipError::from)
     }
@@ -1420,7 +1425,7 @@ impl RelationshipStore {
             .query_row(
                 "SELECT COUNT(*) FROM relationship_evaluations WHERE created_at>=?1",
                 [since],
-                |row| row.get(0),
+                |row| Ok(u64::try_from(row.get::<_, i64>(0)?.max(0)).unwrap_or(u64::MAX)),
             )
             .map_err(RelationshipError::from)
     }

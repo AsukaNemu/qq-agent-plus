@@ -219,7 +219,9 @@ fn sqlite_count(path: &std::path::Path, query: &str) -> u64 {
     )
     .expect("read-only performance ledger must be accessible");
     connection
-        .query_row(query, [], |row| row.get(0))
+        .query_row(query, [], |row| {
+            Ok(u64::try_from(row.get::<_, i64>(0)?.max(0)).unwrap_or(u64::MAX))
+        })
         .expect("performance ledger count query must succeed")
 }
 

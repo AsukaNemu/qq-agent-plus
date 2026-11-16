@@ -1857,7 +1857,9 @@ fn iso8601_utc_ms(timestamp_ms: i64) -> String {
 }
 
 fn count_entries(connection: &Connection) -> Result<u64, rusqlite::Error> {
-    connection.query_row("SELECT COUNT(*) FROM sticker_entries", [], |row| row.get(0))
+    connection.query_row("SELECT COUNT(*) FROM sticker_entries", [], |row| {
+        Ok(u64::try_from(row.get::<_, i64>(0)?.max(0)).unwrap_or(u64::MAX))
+    })
 }
 
 fn json_number(value: f64) -> Result<Value, StickerError> {
