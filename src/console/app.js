@@ -9,8 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { adminOwnerUin, asrApiKey, asrAvailable, asrConfigured, asrKeyHost, asrKeySource, asrLocalBin, asrLocalModel, asrSecretId, asrSecretKey, conversationConfigForChat, findWhisperBinSync, getConfig, identityPilotEnabled, incidentPilotEnabled, slangPilotEnabled, updateConfig, onTimeControlChange, DATA_DIR, ROOT } from '../core/config.js';
 import { tokenSaverEffective } from '../core/token-saver.js';
 import { customSearch } from '../llm/web-search.js';
-import { OneBotClient, segmentsToText, extractMediaFromSegments, expandForwardNodes } from '../onebot/onebot.js';
-import { readForwardMessages } from '../onebot/forward-reader.js';
+import { OneBotClient, segmentsToText, extractMediaFromSegments, renderForwardPage } from '../onebot/onebot.js';
+import { readForwardArchive, withForwardPreview } from '../onebot/forward-reader.js';
 import { RecallNotifier } from '../onebot/recall-notifier.js';
 import { ChatStore } from '../core/store.js';
 import { MemoryStore } from '../memory/memory.js';
@@ -967,17 +967,16 @@ export function createApp({ log = console.log, autoUpdateOptions = {}, asrInstal
       text = sanitizeUserText(String(event.raw_message ?? event.message ?? '').trim());
     }
 
-    // 合并转发：占位符 → 展开真实内容（模型要读懂、看懂转发的聊天记录）
-    // 优先使用当前转发卡片的资源 id，兼容仅支持 message_id 的旧适配器。
-    // 媒体里的 url 此时是新鲜的，一并收进 media（取图/金句都能用）。
-    // 展开失败时占位符留在存档里，模型可用 read_forward 工具稍后重试。
-    if (segments && (text.includes('[合并转发') || text.includes('[转发消息')) && event.message_id != null) {
+    // 转发正文单独存档，普通对话上下文使用预览。
+    const hasForward = segments?.some((segment) => segment?.type === 'forward');
+    let forwardArchive = null;
+    if (hasForward && event.message_id != null) {
       try {
-        const nodes = await readForwardMessages(onebot, event.message_id, segments);
-        const ex = await expandForwardNodes(nodes);
-        if (ex && ex.text) {
-          text = ex.text;
-          if (ex.media?.length) media.push(...ex.media);
+        const archive = await readForwardArchive(onebot, event.message_id, segments);
+        if (archive?.lines.length) {
+          forwardArchive = archive;
+          text = withForwardPreview(text, renderForwardPage(archive, { maxChars: 1700 }).text);
+          media.push(...archive.media);
         }
       } catch (e) {
         log(`[ingest] 展开合并转发失败（保留占位符）: ${e?.message ?? e}`);
@@ -995,6 +994,7 @@ export function createApp({ log = console.log, autoUpdateOptions = {}, asrInstal
         ? '[表情包]' : '[图片]'),
       reply,
       media,
+      forwardArchive,
       mentionsSelf,
       eventKind: 'message'
     };
@@ -1026,6 +1026,7 @@ export function createApp({ log = console.log, autoUpdateOptions = {}, asrInstal
     emit('chat-update', chatKey);
     if (
       !isSelf
+      && !hasForward
       && (
         await handleFriendProposalAdminCommand(kind, id, text)
         || await handleSlangPilotAdminCommand(kind, id, text)

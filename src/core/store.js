@@ -84,6 +84,11 @@ export class ChatStore {
         PRIMARY KEY (chat_key, id), UNIQUE (chat_key, mid)
       );
       CREATE INDEX IF NOT EXISTS messages_pending ON messages(chat_key, state, available_at, id);
+      CREATE TABLE IF NOT EXISTS forward_archives (
+        chat_key TEXT NOT NULL, mid TEXT NOT NULL, payload TEXT NOT NULL,
+        PRIMARY KEY (chat_key, mid),
+        FOREIGN KEY (chat_key, mid) REFERENCES messages(chat_key, mid) ON DELETE CASCADE
+      );
       CREATE TABLE IF NOT EXISTS runs (
         id TEXT PRIMARY KEY, chat_key TEXT NOT NULL, state TEXT NOT NULL,
         expires_at INTEGER NOT NULL, error TEXT
@@ -198,6 +203,7 @@ export class ChatStore {
       m.mentionsSelf ? 1 : 0, String(m.targetUserId || ''),
       String(m.eventKind || 'message'), state
     );
+    if (mid && m.forwardArchive) this.#insertForwardArchive(chatKey, mid, m.forwardArchive);
     this.db.prepare('UPDATE chats SET next_id=next_id+1 WHERE chat_key=?').run(chatKey);
     if (this.maxPerChat > 0) {
       // Retention must never evict unprocessed or uncertain messages.
@@ -899,6 +905,27 @@ export class ChatStore {
 
   findByLocalId(chatKey, localId) {
     return entry(this.db.prepare('SELECT * FROM messages WHERE chat_key=? AND id=?').get(chatKey, Number(localId)));
+  }
+
+  getForwardArchive(chatKey, mid) {
+    const row = this.db.prepare('SELECT payload FROM forward_archives WHERE chat_key=? AND mid=?')
+      .get(chatKey, normalizeMid(mid));
+    return row ? JSON.parse(row.payload) : null;
+  }
+
+  #insertForwardArchive(chatKey, mid, archive) {
+    this.db.prepare('INSERT INTO forward_archives(chat_key,mid,payload) VALUES (?,?,?)')
+      .run(chatKey, normalizeMid(mid), JSON.stringify(archive));
+  }
+
+  saveForwardArchive(chatKey, mid, archive, preview) {
+    return this.#transaction(() => {
+      const existing = this.getForwardArchive(chatKey, mid);
+      if (existing) return existing;
+      if (!this.updateByMid(chatKey, mid, { text: preview, appendMedia: archive.media })) return null;
+      this.#insertForwardArchive(chatKey, mid, archive);
+      return archive;
+    });
   }
 
   updateByMid(chatKey, mid, { text, appendMedia = [] } = {}) {

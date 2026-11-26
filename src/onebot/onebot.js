@@ -2,7 +2,7 @@
 import WebSocket from 'ws';
 import fs from 'node:fs';
 import path from 'node:path';
-import { sanitizeUserText, escapeCqText, formatQuoteRef } from '../core/util.js';
+import { sanitizeUserText, escapeCqText, formatFullTime, formatQuoteRef, safeSlice } from '../core/util.js';
 
 // QQ 系统表情对照表：把「[表情14]」渲染成「[表情14 微笑]」，让模型知道对方发的是哪个表情。
 // 表来自容器内 QQ 自带的 sys-face-catalog.json，由 /home/ubuntu/export-face-names.sh 导出到数据目录。
@@ -352,10 +352,18 @@ export class OneBotClient {
 
 // ── 入站事件 → 文本（移植自原版 segmentsToText） ─────────────────────────
 
+export const FORWARD_PLACEHOLDER = '[合并转发聊天记录]';
+
 export function forwardIdFromData(d) {
   const raw = d?.id ?? d?.res_id ?? d?.forward_id ?? d?.data_id;
   if (raw == null || String(raw).trim() === '') return null;
   return String(raw);
+}
+
+export function forwardNodes(result) {
+  if (Array.isArray(result)) return result;
+  return [result?.messages, result?.content, result?.data?.messages, result?.data?.content]
+    .find((value) => Array.isArray(value) && value.length) || [];
 }
 
 /**
@@ -464,7 +472,7 @@ export async function segmentsToText(segments, { resolveReply = null, resolveAtN
       case 'forward': {
         // 不带 res_id：那个 id 会过期（payload is empty），打出来只会误导模型拿它当参数。
         // 模型要看内容用 read_forward 工具 + 消息前的 #数字。
-        out.push('[合并转发聊天记录]');
+        out.push(FORWARD_PLACEHOLDER);
         break;
       }
       default: out.push(`[${seg?.type ?? '未知'}]`); break;
@@ -501,52 +509,97 @@ export function extractMediaFromSegments(segments) {
   return media;
 }
 
-/**
- * 展开合并转发节点为可读文本（纯函数，便于测试）。
- *
- * 背景：OneBot 事件里的 forward 段只有一个 res_id 占位符，
- * 需要 get_forward_msg 拿回节点数组（本函数处理的就是这个数组）。
- * 实测 NapCat：{ message_id } 可用；res_id 会过期（payload is empty），别依赖。
- *
- * 规则：
- *   - 每个节点一行「昵称: 内容」，内容复用 segmentsToText（@/图片/表情等占位一致）
- *   - 嵌套转发不再展开（深度 1 封顶，套娃截断）
- *   - 封顶：maxNodes 条 / maxChars 字符，超出注明"还有 N 条未展开"
- *   - 节点里的图片段同时提取到 media（url 新鲜，可用于取图/金句）
- *
- * @param {Array} nodes get_forward_msg 返回的 messages 数组
- * @returns {{ text: string, media: Array } | null} 无可用节点返回 null
- */
-export async function expandForwardNodes(nodes, { maxNodes = 30, maxChars = 3000 } = {}) {
+const FORWARD_NODE_LIMIT = 2000;
+const FORWARD_TEXT_LIMIT = 300000;
+const FORWARD_MEDIA_LIMIT = 64;
+const MAX_FORWARD_DEPTH = 6;
+/** 展开 QQ 转发的节点，保留分层、原始时间和媒体定位。正文供分页，预览受 maxNodes/maxChars 限制。 */
+export async function expandForwardNodes(nodes, { maxNodes = 30, maxChars = 3000, readNested, signal } = {}) {
   if (!Array.isArray(nodes) || !nodes.length) return null;
-  const lines = [];
-  const media = [];
-  let truncated = 0;
 
-  for (let i = 0; i < nodes.length; i++) {
-    if (lines.length >= maxNodes) { truncated = nodes.length - i; break; }
-    const n = nodes[i] || {};
-    // 节点名来自 QQ 侧（群名片可任意字符），与消息文本同一套清洗
-    const name = sanitizeUserText(String(n.sender?.card || n.sender?.nickname || n.user_id || '?'));
-    const nm = n.message ?? n.content;
-    let body = '';
-    if (typeof nm === 'string') {
-      // 字符串形态一般是 CQ 码原文，剥掉 [CQ:xxx] 段保留纯文本
-      body = nm.replace(/\[CQ:[^\]]*\]/g, '').trim();
-    } else if (Array.isArray(nm)) {
-      // 嵌套 forward 段清空 data → segmentsToText 输出 [转发消息] 占位（深度 1 封顶）
-      const segs = nm.map((s) => (s?.type === 'forward' ? { type: 'forward', data: {} } : s));
-      body = await segmentsToText(segs, {});
-      media.push(...extractMediaFromSegments(segs));
+  const archive = { rootCount: nodes.length, lines: [], media: [], unavailableBranches: 0, truncated: false };
+  let visited = 0;
+  let chars = 0;
+
+  async function visit(messages, depth, path) {
+    for (const raw of messages) {
+      signal?.throwIfAborted();
+      if (visited >= FORWARD_NODE_LIMIT || chars >= FORWARD_TEXT_LIMIT) {
+        archive.truncated = true;
+        return;
+      }
+      visited += 1;
+      const n = raw?.type === 'node' ? raw.data : raw;
+      if (!n || typeof n !== 'object') continue;
+      const message = n.message ?? n.content;
+      const parts = Array.isArray(message) ? message : [];
+      const nested = parts.filter((s) => s?.type === 'forward');
+      const rendered = typeof message === 'string'
+        ? message.replace(/\[CQ:[^\]]*\]/g, '')
+        : await segmentsToText(parts);
+      const text = sanitizeUserText(rendered.replaceAll(FORWARD_PLACEHOLDER, '（下附内层转发）').replace(/\s+/gu, ' ').trim()) || '（空白消息）';
+      const sender = String(n.sender?.user_id ?? n.user_id ?? n.uin ?? '').trim();
+      const label = /^\d{1,15}$/u.test(sender) ? `QQ ${sender}` : 'QQ 未知';
+      const name = safeSlice(sanitizeUserText(n.sender?.card || n.sender?.nickname || n.nickname || n.name || '').replace(/\s+/gu, ' ').trim(), 80);
+      const speaker = name ? `${label}（会话称呼 ${JSON.stringify(name)}）` : label;
+      const ts = Number(n.time) * 1000;
+      const time = ts > 0 && ts < 8.64e15 ? `${formatFullTime(ts)} ` : '';
+      const body = text.length > 4000 ? `${safeSlice(text, 4000)}…` : text;
+      const line = `${'  '.repeat(depth)}${time}${speaker}：${body}`;
+      if (chars + line.length > FORWARD_TEXT_LIMIT) {
+        archive.truncated = true;
+        return;
+      }
+      archive.lines.push(line);
+      chars += line.length;
+      if (archive.media.length < FORWARD_MEDIA_LIMIT) {
+        const remaining = FORWARD_MEDIA_LIMIT - archive.media.length;
+        archive.media.push(...extractMediaFromSegments(parts).filter((m) =>
+          [m.file, m.url].every((value) => !value || value.length <= 4096)).slice(0, remaining));
+      }
+      for (const segment of nested) {
+        const id = forwardIdFromData(segment.data);
+        const canDescend = depth + 1 < MAX_FORWARD_DEPTH && (!id || !path.has(id));
+        if (canDescend && (visited >= FORWARD_NODE_LIMIT || chars >= FORWARD_TEXT_LIMIT)) {
+          archive.truncated = true;
+          return;
+        }
+        const inline = canDescend ? forwardNodes(segment.data) : [];
+        const children = inline.length ? inline : (canDescend && id && readNested ? await readNested(id) : []);
+        if (!children.length) {
+          archive.unavailableBranches += 1;
+          continue;
+        }
+        const childPath = id ? new Set([...path, id]) : path;
+        await visit(children, depth + 1, childPath);
+        if (archive.truncated) return;
+      }
     }
-    body = sanitizeUserText(body.replace(/\s+/g, ' ').trim().slice(0, 200));
-    if (!body) continue;
-    lines.push(`${name}: ${body}`);
-    if (lines.join('\n').length > maxChars) { truncated = nodes.length - i - 1; break; }
   }
 
-  const head = `[合并转发 共${nodes.length}条]`;
-  if (!lines.length) return { text: head, media };
-  const tail = truncated > 0 ? `\n…（还有 ${truncated} 条未展开）` : '';
-  return { text: `${head}\n${lines.join('\n')}${tail}`, media };
+  await visit(nodes, 0, new Set());
+  return { ...renderForwardPage(archive, { limit: maxNodes, maxChars }), media: archive.media, archive };
+}
+
+export function renderForwardPage(archive, { offset = 0, limit = 30, maxChars = 6000 } = {}) {
+  const total = archive.lines.length;
+  const start = Math.max(0, Math.min(total, Math.trunc(Number(offset) || 0)));
+  const count = Math.max(1, Math.min(60, Math.trunc(Number(limit) || 30)));
+  const lines = [];
+  const head = `[合并转发 共${archive.rootCount}条]`;
+  let chars = head.length;
+  let index = start;
+  for (; index < total && lines.length < count; index += 1) {
+    const line = archive.lines[index];
+    if (lines.length && chars + line.length + 1 > maxChars) break;
+    lines.push(safeSlice(line, maxChars - chars - 1));
+    chars += lines.at(-1).length + 1;
+  }
+  const nextOffset = index < total ? index : null;
+  const tail = [];
+  if (nextOffset !== null) tail.push(`…（还有 ${total - index} 条，用 read_forward 的 offset=${nextOffset} 继续查看）`);
+  if (archive.unavailableBranches) tail.push(`（有 ${archive.unavailableBranches} 处内层转发未能展开）`);
+  if (archive.truncated) tail.push('（内容超出单张卡片的存档上限）');
+  return { text: [head, ...lines, ...tail].join('\n'), offset: start, nextOffset, total,
+    unavailableBranches: archive.unavailableBranches, truncated: archive.truncated };
 }
