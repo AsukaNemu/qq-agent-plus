@@ -368,6 +368,7 @@ retried automatically. Details are in
   capped at 4000 prompt characters, and can be edited or cleared in Memory.
 - API request timeout defaults to 60 seconds including the response body.
 - Run deadline defaults to 180 seconds, at most 12 rounds and 160000 cumulative tokens.
+- Set `api.maxRunTokens` to `0` to disable the cumulative limit for a JavaScript chat run in any Token Saver mode.
 - Before each additional tool round, the next input is estimated from the preceding
   provider usage with output headroom. A run that would exceed the budget ends safely
   and commits confirmed effects instead of turning them into a held retry.

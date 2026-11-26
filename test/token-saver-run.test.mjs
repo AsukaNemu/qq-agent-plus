@@ -111,6 +111,38 @@ it('单次运行预算：很省（5 万）比关闭（16 万）更早停', async
   assert.ok(rounds.off > rounds.aggressive, '省 Token 模式必须真的更早停');
 });
 
+it('关闭累计预算后，很省模式下超过五万 Token 仍能回复', async (t) => {
+  const { runner, store } = makeRunner({ mode: 'aggressive', maxRunTokens: 0 });
+  const oldFetch = globalThis.fetch;
+  t.after(async () => {
+    globalThis.fetch = oldFetch;
+    await runner.abortAll();
+    store.close();
+  });
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    const tools = [
+      { name: 'get_recent_messages', arguments: '{"limit":5}' },
+      { name: 'get_recent_messages', arguments: '{"limit":4}' },
+      { name: 'get_recent_messages', arguments: '{"limit":3}' },
+      { name: 'send_message', arguments: '{"messages":["记得休息"]}' },
+      { name: 'finish', arguments: '{"summary":"已回复"}' }
+    ];
+    return Response.json({
+      choices: [{ message: { tool_calls: [{ id: `c${calls}`, function: tools[calls - 1] }] } }],
+      usage: { total_tokens: 20000 }
+    });
+  };
+  store.appendIncoming('group:1', { mid: 4001, text: '在吗', senderId: '42' });
+  await runner.wake('group:1');
+  const rec = latestSessionRecord('group:1');
+  assert.equal(calls, 5);
+  assert.equal(rec.usage.totalTokens, 100000);
+  assert.equal(rec.sent.length, 1);
+  assert.notEqual(rec.budgetStopped, true);
+});
+
 it('私聊也吃档位上限：很省模式下 contextLimit 被夹到 40', async (t) => {
   const oldFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = oldFetch; });

@@ -6459,7 +6459,7 @@ function renderApiSection(c) {
     <div class="field-row">
       <div class="field"><label>温度</label><input type="number" id="cfg-temperature" step="0.1" min="0" max="2" value="${esc(c.api.temperature)}" /></div>
       <div class="field"><label>单次运行最大工具轮数</label><input type="number" id="cfg-maxrounds" min="1" max="40" value="${esc(c.api.maxRounds)}" /></div>
-      <div class="field"><label>单次运行累计 Token 上限</label><input type="number" id="cfg-max-run-tokens" min="20000" max="1000000" step="10000" value="${esc(c.api.maxRunTokens ?? 160000)}" /></div>
+      <div class="field"><label>单次运行累计 Token 上限（0 为不限）</label><input type="number" id="cfg-max-run-tokens" min="0" max="1000000" step="10000" value="${esc(c.api.maxRunTokens ?? 160000)}" /></div>
       <div class="field"><label>模型上下文窗口（Token）</label><input type="number" id="cfg-context-window-tokens" min="16000" max="2000000" step="10000" value="${esc(c.api.contextWindowTokens ?? 1000000)}" /></div>
     </div>
     <div class="checkbox-row"><input type="checkbox" id="cfg-vision" ${c.api.vision !== false ? 'checked' : ''} />
@@ -9297,13 +9297,15 @@ function renderTokenSaverSection(c) {
   const summarize = (m) => {
     const k = caps[m];
     if (!k) return '';
-    return `档位读 ${k.atCount}/${k.keywordCount}/${k.randomCount} 条，轮数 ≤${k.maxRounds}、单次预算 ≤${Math.round(k.maxRunTokens / 10000)} 万 token，`
+    const budget = c.api?.maxRunTokens === 0 ? '' : `、单次预算 ≤${Math.round(k.maxRunTokens / 10000)} 万 Token`;
+    return `档位读 ${k.atCount}/${k.keywordCount}/${k.randomCount} 条，轮数 ≤${k.maxRounds}${budget}，`
       + `交接 ≤${k.handoffMaxChars} 字符、印象 ≤${k.memoryBlockChars} 字符、表情清单 ≤${k.promptMaxStickers} 条`;
   };
+  const formatValue = (key, value) => key === 'maxRunTokens' && value === 0 ? '不限' : esc(value);
   const rows = (saver?.rows || []).map((row) => `<tr>
       <td>${esc(row.label)}</td>
-      <td class="muted">${esc(row.user)}</td>
-      <td>${row.clamped ? `<strong>${esc(row.effective)}</strong> <span class="muted">（被夹住）</span>` : esc(row.effective)}</td>
+      <td class="muted">${formatValue(row.key, row.user)}</td>
+      <td>${row.clamped ? `<strong>${formatValue(row.key, row.effective)}</strong> <span class="muted">（被夹住）</span>` : formatValue(row.key, row.effective)}</td>
     </tr>`).join('');
   return `
     <h3 id="settings-token-saver">省 Token</h3>
@@ -11612,6 +11614,7 @@ async function saveConfig({ quiet = false } = {}) {
     const priceIn = priceEditable ? (Number(val('#cfg-price-in', 0)) || 0) : (Number(c.api.priceInputPerM) || 0);
     const priceOut = priceEditable ? (Number(val('#cfg-price-out', 0)) || 0) : (Number(c.api.priceOutputPerM) || 0);
     const priceCached = priceEditable ? (Number(val('#cfg-price-cached', 0)) || 0) : (Number(c.api.priceCachedPerM) || 0);
+    const runTokenLimit = val('#cfg-max-run-tokens', c.api.maxRunTokens);
     patch.api = {
       vision: chk('#cfg-vision', c.api.vision !== false),
       // 思考模式：每供应商独立（thinkingByService[主机]）。只有用户真的动过控件才写，
@@ -11675,10 +11678,7 @@ async function saveConfig({ quiet = false } = {}) {
       })(),
       temperature: Number(val('#cfg-temperature', c.api.temperature)) || 0.8,
       maxRounds: Number(val('#cfg-maxrounds', c.api.maxRounds)) || 12,
-      maxRunTokens: clampInt(
-        val('#cfg-max-run-tokens', c.api.maxRunTokens),
-        20000, 1000000, 160000
-      ),
+      maxRunTokens: String(runTokenLimit).trim() === '0' ? 0 : clampInt(runTokenLimit, 20000, 1000000, 160000),
       contextWindowTokens: clampInt(
         val('#cfg-context-window-tokens', c.api.contextWindowTokens),
         16000, 2000000, 1000000

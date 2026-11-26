@@ -14,7 +14,7 @@ const {
   cappedByTokenSaver, normalizeTokenSaverMode, tokenSaverCaps, tokenSaverEffective, TOKEN_SAVER_MODES
 } = await import('../src/core/token-saver.js');
 const { resolveContextTier } = await import('../src/llm/prompt.js');
-const { DEFAULT_CONFIG, setRuntimeConfig, getConfig, updateConfig } = await import('../src/core/config.js');
+const { DEFAULT_CONFIG, setRuntimeConfig, getConfig, loadConfig, updateConfig } = await import('../src/core/config.js');
 const { MemoryStore } = await import('../src/memory/memory.js');
 
 function useConfig(patch = {}) {
@@ -118,6 +118,17 @@ test('配置层：默认 off、老配置迁移补 off、写回时归一化', () 
   assert.equal(at.effective, 80);
   assert.equal(at.clamped, true);
   assert.equal(on.rows.find((r) => r.key === 'maxRunTokens').effective, 80000);
+});
+
+test('累计 Token 上限为 0 时，设置保存和重载后仍显示为不限', () => {
+  useConfig({ tokenSaver: { mode: 'aggressive' } });
+  updateConfig({ api: { maxRunTokens: 0 } });
+  const reloaded = loadConfig();
+  assert.equal(reloaded.api.maxRunTokens, 0);
+  const rows = tokenSaverEffective(reloaded).rows;
+  assert.equal(rows.find((row) => row.key === 'maxRunTokens').effective, 0);
+  assert.equal(rows.find((row) => row.key === 'maxRunTokens').clamped, false);
+  assert.equal(rows.find((row) => row.key === 'maxRounds').effective, 5);
 });
 
 test('记忆：交接与印象注入的字符上限跟着模式走', () => {

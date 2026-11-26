@@ -11,7 +11,7 @@ import {
   sliderToTier
 } from './tier-slider.js';   // 零依赖模块，避免循环依赖
 import { DEFAULT_TIME_CONTROL, normalizeTimeControl } from './time-control.js';
-import { normalizeTokenSaverMode } from './token-saver.js';   // 零依赖模块，避免循环依赖
+import { DEFAULT_MAX_RUN_TOKENS, normalizeRunTokenLimit, normalizeTokenSaverMode } from './token-saver.js';
 import { normalizeMomentWindows } from '../features/moment-schedule.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -77,7 +77,7 @@ export const DEFAULT_CONFIG = {
     conservativeRequests: false,
     timeoutMs: 60000,
     runTimeoutMs: 180000,
-    maxRunTokens: 160000,                   // 同一 Agent 运行内所有模型调用的累计 Token 上限
+    maxRunTokens: DEFAULT_MAX_RUN_TOKENS,  // 同一 Agent 运行的累计 Token 上限，0 表示不限
     contextWindowTokens: 1000000,           // 当前模型上下文窗口，供批处理裁剪与预算预判
     // 成本核算（仅本地估算展示，不参与任何请求）
     priceInputPerM: 0,      // 输入单价（元 / 百万 token）—— 兜底默认值
@@ -984,10 +984,7 @@ export function updateConfig(patch) {
       throw new Error('Invalid group conversation mode');
     }
   }
-  next.api.maxRunTokens = Math.min(
-    1000000,
-    Math.max(20000, Math.round(Number(next.api.maxRunTokens) || DEFAULT_CONFIG.api.maxRunTokens))
-  );
+  next.api.maxRunTokens = Math.round(normalizeRunTokenLimit(next.api.maxRunTokens));
   next.api.contextWindowTokens = Math.min(
     2000000,
     Math.max(

@@ -1537,9 +1537,7 @@ export class Orchestrator {
       scheduleWake: (delayMs, note) => this.scheduleInitiativeWake(chatKey, delayMs, note)
     };
 
-    // 省 Token 模式：轮数与单次运行预算夹上限（关闭时与升级前逐字一致）
-    const runLimits = effectiveRunLimits(cfg);
-    const maxRounds = runLimits.maxRounds;
+    const { maxRounds, maxRunTokens } = effectiveRunLimits(cfg);
     let finish = false;
     let completed = false;
     let roundBudgetExceeded = false;   // 轮次用尽（见下方收尾逻辑，写进 session.roundBudgetStopped）
@@ -1555,7 +1553,6 @@ export class Orchestrator {
     for (let round = 0; round < maxRounds && !finish; round++) {
       signal.throwIfAborted();
       if (this.aborted || !canRun(chatKey)) throw new Error('Run cancelled');
-      const maxRunTokens = runLimits.maxRunTokens;
       const requestPayloadChars = JSON.stringify({
         messages,
         tools: openAiTools
@@ -1578,7 +1575,8 @@ export class Orchestrator {
       // 预算检查要放过第一轮：估算只是"字符数折算"的粗估，一个繁忙会话的
       // 已读历史 + 触发批就能把估算顶到预算线以上 —— 若在 round 0 就 break，
       // 这批消息会被 ack 掉、一次模型都没调、也不会重试（用户永远等不到回复）。
-      if (round > 0 && session.usage.totalTokens + estimatedPromptTokens + outputReserveTokens > maxRunTokens) {
+      if (maxRunTokens > 0 && round > 0
+        && session.usage.totalTokens + estimatedPromptTokens + outputReserveTokens > maxRunTokens) {
         session.budgetStopped = true;
         session.budgetStopReason = 'next-call-budget';
         session.estimatedNextPromptTokens = estimatedPromptTokens;
