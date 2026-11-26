@@ -4425,7 +4425,7 @@ impl IdentityStore {
         }
         transaction.execute(
             "INSERT INTO identity_imports(source,imported_count,imported_at) VALUES ('node_identity_incoming_friend_requests',?1,?2)",
-            params![imported, now],
+            params![imported.min(i64::MAX as u64) as i64, now],
         )?;
         transaction.commit()?;
         Ok(imported)
