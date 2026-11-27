@@ -3,7 +3,7 @@
 // - 分钟/小时限频（超限直接拒绝，工具会把错误告诉模型）
 // - Markdown → 纯文本、QQ 硬长度切分、CQ 转义
 // - 发出的每一条记进 ChatStore（self=true，供下一次运行当"自己的发言"）
-import { getConfig, DEFAULT_CONFIG } from '../core/config.js';
+import { adminOwnerUin, getConfig, DEFAULT_CONFIG } from '../core/config.js';
 import { sleep, randInt, createSendChain, escapeCqText, formatClockTime } from '../core/util.js';
 import { mdToPlain, splitForQQ } from '../llm/md-to-plain.js';
 import { assertCanSend } from '../core/access.js';
@@ -216,7 +216,7 @@ export class SendQueue {
   async #deliver(chatKey, options, payload, send) {
     await this.#assertNotMuted(chatKey);
     assertCanSend(chatKey, options.signal);
-    const id = this.store.beginSend(chatKey, options.runId, payload);
+    const id = this.store.beginSend(chatKey, options.runId, payload, options.operationId);
     try {
       let data = null;
       for (let attempt = 1; ; attempt += 1) {
@@ -359,6 +359,43 @@ export class SendQueue {
       console.warn(`[sender] 部分发送失败（${failed.length}/${parts.length}）：${detail}`);
     }
     return { sent, failed };
+  }
+
+  sendAdminImage(chatKey, png, options) {
+    const assertRecipient = () => {
+      const cfg = getConfig();
+      const owner = adminOwnerUin(cfg);
+      if (!owner || chatKey !== `private:${owner}` || cfg.runtime?.rinbotReadOnly === true) {
+        throw Object.assign(new Error('图片仅能发给当前管理员'), { outcome: 'failed' });
+      }
+      return owner;
+    };
+    return this.#chain(chatKey)(async () => {
+      const owner = assertRecipient();
+      this.#assertChatEnabled(chatKey);
+      assertCanSend(chatKey, options.signal);
+      this.#checkRate(chatKey);
+      const { date, page, pages } = options;
+      const data = await this.#deliver(chatKey, options, { type: 'daily-group-digest', date, page, pages }, async () => {
+        assertRecipient();
+        try {
+          assertCanSend(chatKey, options.signal);
+        } catch (error) {
+          throw Object.assign(error, { outcome: 'failed' });
+        }
+        const receipt = await this.onebot.sendSegments('private', owner, [
+          { type: 'image', data: { file: `base64://${png.toString('base64')}` } }
+        ], options.signal);
+        if (!String(receipt?.message_id ?? '').trim()) throw new Error('图片发送缺少消息编号');
+        return receipt;
+      });
+      const text = `[群聊日报 ${date} ${page}/${pages}]`;
+      this.store.appendSelf(chatKey, {
+        text, ts: Date.now(), mid: data.message_id, targetUserId: owner, eventKind: 'message'
+      });
+      this.onSent?.({ chatKey, text, messageId: data.message_id });
+      return data;
+    });
   }
 
   /** 发送一个收藏表情（独立气泡）。 */

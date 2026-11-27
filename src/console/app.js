@@ -19,6 +19,7 @@ import { SendQueue } from '../onebot/sender.js';
 import { SessionRegistry, personaLabelOfPrompt } from '../core/sessions.js';
 import { Orchestrator } from '../core/orchestrator.js';
 import { DailyMomentsManager } from '../features/daily-moments.js';
+import { DailyGroupDigestManager } from '../features/daily-group-digest.js';
 import { QzoneInteractionManager } from '../features/qzone-interactions.js';
 import { listModels, chatCompletion, resolveApiKey, cachedTokensOfUsage } from '../llm/llm.js';
 import { resolveOfficialPrice, listOfficialPrices, listModelAliases, isPeakHour, priceAt, resolveModelPrice, costModeOf, modelLabel, splitModelLabel, vendorOfConfig, UNKNOWN_VENDOR } from '../pricing/model-prices.js';
@@ -477,6 +478,7 @@ export function createApp({ log = console.log, autoUpdateOptions = {}, asrInstal
     emit,
     log: moduleLog('daily-moments')
   });
+  const dailyGroupDigest = new DailyGroupDigestManager({ dataDir: DATA_DIR, store, onebot, sender, log });
   const qzoneInteractions = new QzoneInteractionManager({
     onebot,
     sessions,
@@ -2133,7 +2135,8 @@ export function createApp({ log = console.log, autoUpdateOptions = {}, asrInstal
             timeControl: timeControlState(cfgNow.timeControl)
           } : {}),
           paused: orchestrator.paused,
-          pauseReason: orchestrator.pauseReason ?? null
+          pauseReason: orchestrator.pauseReason ?? null,
+          dailyGroupDigest: dailyGroupDigest.status()
         });
       }
 
@@ -2833,6 +2836,7 @@ export function createApp({ log = console.log, autoUpdateOptions = {}, asrInstal
           delete patch.server.hasToken;
         }
         const next = updateConfig(patch);
+        dailyGroupDigest.reconfigure();
         store.setMaxPerChat(next.store?.maxMessagesPerChat ?? 0);
         let closedThreads = 0;
         for (const [chatKey, previousMode] of previousModes) {
@@ -3803,6 +3807,7 @@ export function createApp({ log = console.log, autoUpdateOptions = {}, asrInstal
         const body = await readBody(req);
         const wasPaused = orchestrator.paused;
         orchestrator.setPaused(!!body.paused);
+        dailyGroupDigest.reconfigure();
         if (body.paused) slangPilot?.abortResearch('机器人已暂停');
         else slangPilot?.resumeQueued();
         if (wasPaused && !orchestrator.paused && !body.skipBacklog) {
@@ -3815,6 +3820,7 @@ export function createApp({ log = console.log, autoUpdateOptions = {}, asrInstal
       // 恢复运行，并把所有会话当前未读一次性标记为已读（用户明确选择丢弃积压）
       if (pathname === '/api/pause' && method === 'DELETE') {
         orchestrator.setPaused(false);
+        dailyGroupDigest.reconfigure();
         slangPilot?.resumeQueued();
         const marked = {};
         for (const chatKey of store.listChats()) {
@@ -3951,6 +3957,7 @@ export function createApp({ log = console.log, autoUpdateOptions = {}, asrInstal
     refreshTimeControl();
     orchestrator.startRecoveryLoop();
     if (getConfig().dailyMoments?.enabled) dailyMoments.start();
+    dailyGroupDigest.start();
     if (getConfig().qzoneInteractions?.enabled) qzoneInteractions.start();
     if (getConfig().proactive?.enabled) orchestrator.startProactiveLoop();
     orchestrator.startScheduledWakeTicker();
@@ -3976,6 +3983,7 @@ export function createApp({ log = console.log, autoUpdateOptions = {}, asrInstal
     releaseTimeControl();
     dailyMoments.stop();
     dailyMoments.abort();
+    const digestStopped = dailyGroupDigest.stop();
     qzoneInteractions.stop();
     await qzoneInteractions.abort();
     autoUpdate.stop();
@@ -3987,6 +3995,7 @@ export function createApp({ log = console.log, autoUpdateOptions = {}, asrInstal
     incidentPilot = null;
     onebot.close();
     await orchestrator.abortAll();
+    await digestStopped;
     await Promise.allSettled([...ingress.values()]);
     for (const client of sseClients) client.end();
     await new Promise((resolve) => {
@@ -4017,6 +4026,7 @@ export function createApp({ log = console.log, autoUpdateOptions = {}, asrInstal
     sessions,
     orchestrator,
     dailyMoments,
+    dailyGroupDigest,
     qzoneInteractions,
     assetObserver,
     autoUpdate,

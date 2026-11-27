@@ -451,8 +451,11 @@ export class ChatStore {
     });
   }
 
-  beginSend(chatKey, runId, payload) {
-    const id = crypto.randomUUID();
+  sendOperationState(id) {
+    return this.db.prepare('SELECT state FROM outbox WHERE id=?').get(id)?.state ?? null;
+  }
+
+  beginSend(chatKey, runId, payload, id = crypto.randomUUID()) {
     this.db.prepare("INSERT INTO outbox(id,run_id,chat_key,state,payload) VALUES (?,?,?,'sending',?)")
       .run(id, runId || null, chatKey, JSON.stringify(payload));
     return id;
@@ -881,6 +884,12 @@ export class ChatStore {
     return this.db.prepare(`SELECT * FROM messages WHERE chat_key=? ${includeSelf ? '' : 'AND self=0'}
       ${readOnly ? "AND state='acked'" : ''} ORDER BY id DESC LIMIT ? OFFSET ?`)
       .all(chatKey, Math.max(1, Number(limit) || 1), Math.max(0, Number(offset) || 0)).reverse().map(entry);
+  }
+
+  groupDigestMessages(chatKey, start, end) {
+    return this.db.prepare(`SELECT ts, substr(text, 1, 320) AS text FROM messages
+      WHERE chat_key=? AND self=0 AND event_kind='message' AND ts>=? AND ts<?
+      ORDER BY ts, id`).all(chatKey, start, end);
   }
 
   findByMid(chatKey, mid) {

@@ -46,5 +46,8 @@
   "bugs": {
     "url": "https://github.com/sakurawwwxh/qq-agent-plus/issues"
   },
-  "homepage": "https://github.com/sakurawwwxh/qq-agent-plus#readme"
+  "homepage": "https://github.com/sakurawwwxh/qq-agent-plus#readme",
+  "optionalDependencies": {
+    "@napi-rs/canvas": "1.2.1"
+  }
 }

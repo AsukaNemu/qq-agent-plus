@@ -314,6 +314,8 @@ export const DEFAULT_CONFIG = {
     branch: 'main',
     intervalHours: 6
   },
+  // 每晚 24:00（北京时间）将当天的群聊日报发给管理员。
+  dailyGroupDigest: { enabled: false },
   // 每日群聊记忆总结与 QQ 空间动态
   dailyMoments: {
     enabled: false,

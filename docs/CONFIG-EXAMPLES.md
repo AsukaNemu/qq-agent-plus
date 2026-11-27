@@ -230,6 +230,16 @@
   （那条路径有自己的 `maxPromptChars` 预算兜底）。
 - 改不动的部分：每次模型调用的固定底（系统提示 + 工具定义）约 1.2 万-1.5 万 token。
 
+## dailyGroupDigest：每日群聊图片日报
+
+```json
+{ "dailyGroupDigest": { "enabled": true } }
+```
+
+默认关闭。启用后每晚北京时间 24:00 汇总当天已归档的群聊消息，生成图片后发往全局管理员的 QQ 私聊。覆盖机器人当前加入的群，包括只观察的群。日报统计全部归档消息，摘要使用分布在全天的对话片段。
+
+需安装可选依赖 `@napi-rs/canvas` 和中文字体（例如 Linux 的 `fonts-noto-cjk`）。暂停模型、观察模式或协议端离线期间会等待恢复。发送结果未知时保留当晚记录，供管理员核对。授权后可在 `GET /api/status` 查看下次运行和最近一次结果。
+
 ## 安全提示
 
 - `config.json` 含 API Key、控制台 Token、OneBot Token，不要提交、不要外发；
